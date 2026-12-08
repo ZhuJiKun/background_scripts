@@ -26,75 +26,147 @@ for arg in "$@"; do
   fi
 done
 
-DEPTH="${DEPTH:-50}"
-if [ "$DEPTH" -gt 100 ]; then
-  echo "深度范围是 0~100"
-  exit 1
-fi
-# 转成 0~1 小数，如 50 -> .5、65 -> .65、5 -> .05
-if [ "$DEPTH" -eq 100 ]; then A="1"; elif [ "$DEPTH" -lt 10 ]; then A=".0$DEPTH"; else A=".$DEPTH"; fi
+exec python3 - "$NEWIMG" "${DEPTH:-50}" <<'PYEOF'
+import fcntl
+import os
+import re
+import sys
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException
+from pathlib import Path
+from stat import S_IMODE
+from tempfile import TemporaryDirectory
 
-# 如果给了新图，保存到固定位置（保留原扩展名）
-if [ -n "$NEWIMG" ]; then
-  EXT="${NEWIMG##*.}"
-  EXT=$(echo "$EXT" | tr 'A-Z' 'a-z')
-  case "$EXT" in
-    jpg|jpeg) EXT="jpg" ;;
-    png|webp|gif|avif) ;;
-    *) echo "不支持的图片格式: .$EXT（支持 jpg/png/webp/gif/avif）"; exit 1 ;;
-  esac
-  rm -f "$HOME"/.kimi-web-bg.*
-  cp "$NEWIMG" "$HOME/.kimi-web-bg.$EXT"
-  echo "已保存新背景图: $NEWIMG"
-fi
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
+NO_CACHE = "没找到 Kimi Web 资源目录，请先打开一次 http://127.0.0.1:58627/"
 
-# 确定当前使用的背景图；第一次运行时用默认图
-STORE=$(ls "$HOME"/.kimi-web-bg.* 2>/dev/null | head -1)
-if [ -z "$STORE" ]; then
-  cp "$HOME/Library/Application Support/CodexDreamSkinStudio/theme/background.jpg" "$HOME/.kimi-web-bg.jpg"
-  STORE="$HOME/.kimi-web-bg.jpg"
-fi
-EXT="${STORE##*.}"
 
-# 找到最新版本正在使用的 dist-web 目录
-D=$(ls -dt "$HOME/Library/Caches/kimi-code/web/"*/darwin-arm64/*/dist-web 2>/dev/null | head -1)
-[ -d "$D" ] || { echo "没找到 kimi web 资源目录，请先打开一次 http://127.0.0.1:58627/"; exit 1; }
+def web_file(path, size):
+    try:
+        with closing(HTTPConnection("127.0.0.1", 58627, timeout=2)) as connection:
+            connection.request("GET", path, headers={"Cache-Control": "no-cache"})
+            response = connection.getresponse()
+            if response.status == 200:
+                return response.read(size + 1)
+    except (OSError, HTTPException):
+        return None
 
-# 把当前背景图部署到 dist-web（清掉旧的，避免扩展名变了还残留）
-rm -f "$D"/bg.jpg "$D"/bg.png "$D"/bg.webp "$D"/bg.gif "$D"/bg.avif
-cp "$STORE" "$D/bg.$EXT"
 
-python3 - "$D/index.html" "$A" "$EXT" <<'PYEOF'
-import re, sys
-path, a, ext = sys.argv[1], sys.argv[2], sys.argv[3]
+def replace_file(path, data):
+    with TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / path.name
+        staged.write_bytes(data)
+        if path.exists():
+            staged.chmod(S_IMODE(path.stat().st_mode))
+        staged.replace(path)
 
-tooltip = (
-    '      /* custom tooltip colors */\n'
-    '      html[data-color-scheme=dark] .ui-tip__bubble,html[data-color-scheme=system] .ui-tip__bubble{background:rgba(31,31,31,.96);color:#f5f5f5}\n'
-)
-block = (
-    '    <style>\n'
-    '      /* custom background image */\n'
-    f'      body::before{{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(rgba(0,0,0,{a}),rgba(0,0,0,{a})),url("/bg.{ext}") center/cover no-repeat}}\n'
-    '      html[data-color-scheme=dark],html[data-color-scheme=system]{--bg:transparent;--panel:rgba(31,31,31,.7);--panel2:rgba(18,18,18,.7);--canvas:transparent;--bluebg:rgba(41,41,41,.72);--color-bg:transparent;--color-surface:rgba(31,31,31,.7);--color-surface-raised:rgba(41,41,41,.78);--color-surface-sunken:rgba(18,18,18,.55);--color-well:rgba(31,31,31,.7);--color-surface-deep:rgba(13,13,13,.7);--color-sidebar-bg:rgba(13,13,13,.65);--color-user-bubble-bg:rgba(41,41,41,.88)}\n'
-    + tooltip
-    + '    </style>\n'
-    '  </head>'
-)
 
-s = open(path).read()
-if "custom background" in s:
-    # 已有补丁：更新蒙层深度和图片地址
-    s = re.sub(r'rgba\(0,0,0,\.\d+\),rgba\(0,0,0,\.\d+\)',
-               f'rgba(0,0,0,{a}),rgba(0,0,0,{a})', s, count=1)
-    s = re.sub(r'/bg\.\w+', f'/bg.{ext}', s)
-    if "custom tooltip colors" not in s:
-        s = s.replace("    </style>", tooltip + "    </style>", 1)
-else:
-    # 补丁被冲掉了：重新插入
-    s = s.replace("  </head>", block, 1)
-open(path, "w").write(s)
+def background_html(index, depth, image_name):
+    alpha = f"{depth / 100:.2f}"
+    block = (
+        '    <style>\n'
+        '      /* custom background image */\n'
+        f'      body::before{{content:"";position:fixed;inset:0;z-index:-1;background:linear-gradient(rgba(0,0,0,{alpha}),rgba(0,0,0,{alpha})),url("/{image_name}") center/cover no-repeat}}\n'
+        '      html[data-color-scheme=dark],html[data-color-scheme=system]{--bg:transparent;--panel:rgba(31,31,31,.7);--panel2:rgba(18,18,18,.7);--canvas:transparent;--bluebg:rgba(41,41,41,.72);--color-bg:transparent;--color-surface:rgba(31,31,31,.7);--color-surface-raised:rgba(41,41,41,.78);--color-surface-sunken:rgba(18,18,18,.55);--color-well:rgba(31,31,31,.7);--color-surface-deep:rgba(13,13,13,.7);--color-sidebar-bg:rgba(13,13,13,.65);--color-user-bubble-bg:rgba(41,41,41,.88)}\n'
+        '      /* custom tooltip colors */\n'
+        '      html[data-color-scheme=dark] .ui-tip__bubble,html[data-color-scheme=system] .ui-tip__bubble{background:rgba(31,31,31,.96);color:#f5f5f5}\n'
+        '    </style>\n'
+    )
+    html = index.read_bytes().decode("utf-8")
+    previous_block = r"[ \t]*<style>\s*/\* custom background image \*/.*?</style>\r?\n?"
+    html, replaced = re.subn(previous_block, block, html, count=1, flags=re.DOTALL)
+    if not replaced:
+        html, replaced = re.subn(
+            r"[ \t]*</head\s*>", lambda match: block + match[0],
+            html, count=1, flags=re.IGNORECASE,
+        )
+    if not replaced:
+        sys.exit(f"无法注入背景样式，入口文件缺少 </head>（{index}）")
+    return html.encode("utf-8")
+
+
+def apply_background(home, cache, new_image, depth):
+    indexes = [
+        index
+        for name in ("web-dist", "dist-web")
+        for index in cache.glob(f"*/darwin-arm64/*/{name}/index.html")
+        if index.is_file()
+    ]
+    if not indexes:
+        sys.exit(NO_CACHE)
+
+    # 离线时按解包目录排序，写入网页资源不会刷新其父目录的时间。
+    indexes.sort(key=lambda index: index.parent.parent.stat().st_mtime_ns, reverse=True)
+    served = web_file("/", max(index.stat().st_size for index in indexes))
+    active = next(
+        (index for index in indexes if served is not None and index.read_bytes() == served),
+        None,
+    )
+    index = active or indexes[0]
+
+    stored = sorted(
+        path for path in home.glob(".kimi-web-bg.*")
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    )
+    if new_image:
+        source = Path(new_image)
+    elif stored:
+        source = stored[0]
+    else:
+        source = home / "Library/Application Support/CodexDreamSkinStudio/theme/background.jpg"
+    suffix = source.suffix.lower()
+    if suffix not in IMAGE_SUFFIXES:
+        sys.exit(f"不支持的图片格式（{suffix or '无扩展名'}），支持 jpg、png、webp、gif、avif")
+    if suffix == ".jpeg":
+        suffix = ".jpg"
+    store = source if not new_image and stored else home / f".kimi-web-bg{suffix}"
+    image = index.with_name(f"bg{suffix}")
+    html = background_html(index, depth, image.name)
+    picture = source.read_bytes()
+
+    if source != store:
+        replace_file(store, picture)
+    if new_image:
+        for old in stored:
+            if old != store:
+                old.unlink()
+        print(f"已保存新背景图: {source}")
+
+    # 先发布图片，再替换入口，确保新入口引用的图片已就绪。
+    replace_file(image, picture)
+    replace_file(index, html)
+    for old_suffix in IMAGE_SUFFIXES:
+        old = index.with_name(f"bg{old_suffix}")
+        if old != image and old.is_file():
+            old.unlink()
+
+    print(f"资源目录: {index.parent}")
+    if active:
+        if web_file("/", len(html)) != html or web_file(f"/{image.name}", len(picture)) != picture:
+            sys.exit("背景已写入缓存，但本地 Web 服务未返回更新后的页面或图片")
+        print(f"完成！背景深度: {depth}，图片: {store}")
+    else:
+        print(f"已写入最近解包的缓存。背景深度: {depth}，图片: {store}")
+    print("在 Kimi Web 页面按 Cmd+Shift+R 强制刷新。")
+
+
+new_image, depth_arg = sys.argv[1:]
+depth_arg = depth_arg.lstrip("0") or "0"
+if len(depth_arg) > 3 or int(depth_arg) > 100:
+    sys.exit("深度范围是 0~100")
+
+home = Path.home()
+cache = home / "Library/Caches/kimi-code/web"
+if not cache.is_dir():
+    sys.exit(NO_CACHE)
+
+try:
+    cache_fd = os.open(cache, os.O_RDONLY)
+    try:
+        fcntl.flock(cache_fd, fcntl.LOCK_EX)
+        apply_background(home, cache, new_image, int(depth_arg))
+    finally:
+        os.close(cache_fd)
+except (OSError, UnicodeError) as exc:
+    sys.exit(f"设置 Kimi Web 背景失败（{exc}）")
 PYEOF
-
-echo "完成！背景深度: $DEPTH，图片: $STORE"
-echo "到浏览器按 Cmd+Shift+R 强制刷新即可看到效果。"

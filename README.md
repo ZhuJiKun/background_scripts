@@ -35,7 +35,7 @@ background_scripts/
 
 - macOS，且 Kimi Code Web 资源目录符合脚本中的 `darwin-arm64` 路径。
 - 已安装 Python 3，并可通过 `python3` 命令调用。
-- 至少打开过一次 Kimi Code Web，使本地缓存中生成 `dist-web` 资源目录。
+- 至少打开过一次 Kimi Code Web，使本地缓存中生成 `web-dist` 或 `dist-web` 资源目录。
 - 首次运行且未指定图片时，需要存在默认图片：
   `~/Library/Application Support/CodexDreamSkinStudio/theme/background.jpg`。
 
@@ -58,18 +58,18 @@ background_scripts/
 
 ### 实现原理
 
-1. 将指定图片保存到用户主目录下的 `.kimi-web-bg.<扩展名>`。
-2. 查找 Kimi Code 缓存中最新的 `dist-web` 目录，并将图片复制为该目录下的 `bg.<扩展名>`。
-3. 修改 `dist-web/index.html`，通过 `body::before` 注入固定背景、黑色蒙层及半透明界面样式。
-4. 如果已存在背景补丁，则更新蒙层透明度和图片地址；否则重新插入样式。
+1. 在 `web-dist` 和 `dist-web` 缓存中匹配本地服务当前返回的 `index.html`。离线时使用最近解包的缓存。
+2. 将指定图片保存到用户主目录下的 `.kimi-web-bg.<扩展名>`，并复制到选中的资源目录。
+3. 在 `index.html` 中插入或替换背景样式，包括固定背景、黑色蒙层及半透明界面。
+4. 匹配到运行页面时，确认服务返回了更新后的 HTML 和背景图，再提示完成。
 
 Kimi Code 升级可能覆盖缓存中的修改，届时重新运行脚本即可恢复背景。
 
 ### 注意事项
 
-- 脚本会替换 `dist-web` 目录中已有的同名 `bg` 图片，并修改缓存中的 `index.html`。
+- 脚本会替换所选资源目录中的 `bg` 图片，并修改缓存中的 `index.html`。
 - 指定新图片时，脚本会清理主目录下旧的 `.kimi-web-bg.*` 文件。
-- 脚本仅操作本机文件，不包含上传图片、收集数据或访问外部服务的逻辑。
+- 脚本只操作本机文件，并向回环地址 `127.0.0.1:58627` 请求页面和图片以验证应用结果。
 - 脚本不包含 API 密钥、访问令牌、密码或硬编码的个人用户名。
 
 ## ChatGPT macOS 背景设置
