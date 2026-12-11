@@ -146,12 +146,6 @@ html[data-local-chatgpt-background]:is(.electron-dark, [data-theme="dark"]) {
 }
 html[data-local-chatgpt-background] body {
   background-color: rgb(var(--local-chatgpt-overlay)) !important;
-  background-image:
-    linear-gradient(
-      rgb(var(--local-chatgpt-overlay) / ${shade}),
-      rgb(var(--local-chatgpt-overlay) / ${shade})
-    ),
-    url(${JSON.stringify(dataUrl)}) !important;
   background-repeat: no-repeat !important;
   background-position: center center !important;
   background-size: cover !important;
@@ -175,6 +169,7 @@ const installSource = `(() => {
   const excluded = new URLSearchParams(location.search).get("initialRoute") === "/avatar-overlay";
   if (excluded) return;
   document.documentElement.setAttribute("data-local-chatgpt-background", "active");
+  const imageLayer = ${JSON.stringify(`url(${JSON.stringify(dataUrl)})`)};
   const install = () => {
     let style = document.getElementById("local-chatgpt-background-style");
     if (!style) {
@@ -187,8 +182,13 @@ const installSource = `(() => {
     if (style.parentNode !== parent) parent.appendChild(style);
     if (document.body) {
       const bodyStyle = document.body.style;
+      // Chromium rejects large declarations containing var(); resolve the small
+      // theme value before combining it with the Base64 image.
+      const overlay = getComputedStyle(document.documentElement)
+        .getPropertyValue("--local-chatgpt-overlay").trim() || "255 255 255";
+      const gradient = "linear-gradient(rgb(" + overlay + " / ${shade}), rgb(" + overlay + " / ${shade}))";
       bodyStyle.setProperty("background-color", "rgb(var(--local-chatgpt-overlay))", "important");
-      bodyStyle.setProperty("background-image", ${JSON.stringify(`linear-gradient(rgb(var(--local-chatgpt-overlay) / ${shade}), rgb(var(--local-chatgpt-overlay) / ${shade})), url(${JSON.stringify(dataUrl)})`)}, "important");
+      bodyStyle.setProperty("background-image", gradient + ", " + imageLayer, "important");
       bodyStyle.setProperty("background-repeat", "no-repeat", "important");
       bodyStyle.setProperty("background-position", "center center", "important");
       bodyStyle.setProperty("background-size", "cover", "important");
@@ -208,6 +208,7 @@ const installSource = `(() => {
   };
   install();
   window.__localChatGPTBackgroundObserver?.disconnect();
+  window.__localChatGPTBackgroundThemeObserver?.disconnect();
   let scheduled = false;
   const scheduleInstall = () => {
     if (scheduled) return;
@@ -220,6 +221,12 @@ const installSource = `(() => {
   const observer = new MutationObserver(scheduleInstall);
   window.__localChatGPTBackgroundObserver = observer;
   observer.observe(document.documentElement, { childList: true, subtree: true });
+  const themeObserver = new MutationObserver(scheduleInstall);
+  window.__localChatGPTBackgroundThemeObserver = themeObserver;
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class", "data-theme"],
+  });
 })()`;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
